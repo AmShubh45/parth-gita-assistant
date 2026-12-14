@@ -36,3 +36,10 @@ live/.venv/
 live/fonts/
 live/data/*
 !live/data/README.txt
+
+# Local usage and provider smoke reports
+*.sqlite*
+*.db*
+*.rtf
+*ledger*.json
+blind-review.tsv

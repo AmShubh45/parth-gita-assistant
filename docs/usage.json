@@ -1,0 +1,32 @@
+{
+  "gemini-3.5-flash-lite": {
+    "attempts": 9,
+    "metered": 8,
+    "input": 5888,
+    "output": 441
+  },
+  "gemini-3.8-flash": {
+    "attempts": 3,
+    "metered": 0,
+    "input": 0,
+    "output": 0
+  },
+  "gemini-3.8-flash-lite-tts": {
+    "attempts": 2,
+    "metered": 1,
+    "input": 54,
+    "output": 391
+  },
+  "gemini-3.1-flash-lite": {
+    "attempts": 1,
+    "metered": 1,
+    "input": 2457,
+    "output": 223
+  },
+  "gemini-3.7-flash": {
+    "attempts": 1,
+    "metered": 0,
+    "input": 0,
+    "output": 0
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "platform": "Darwin",
+  "python": "3.12.16",
+  "waves": 20,
+  "mock_delay_ms": 10.0,
+  "provider_calls": 0,
+  "measurements": [
+    {
+      "concurrency": 1,
+      "successful_turns": 20,
+      "failed_turns": 0,
+      "turns_per_second": 11.83,
+      "through_answer_ms": {
+        "p50": 62.65,
+        "p95": 64.09
+      },
+      "through_audio_ms": {
+        "p50": 85.5,
+        "p95": 87.34
+      }
+    },
+    {
+      "concurrency": 5,
+      "successful_turns": 100,
+      "failed_turns": 0,
+      "turns_per_second": 56.47,
+      "through_answer_ms": {
+        "p50": 64.29,
+        "p95": 70.69
+      },
+      "through_audio_ms": {
+        "p50": 78.96,
+        "p95": 87.48
+      }
+    },
+    {
+      "concurrency": 10,
+      "successful_turns": 200,
+      "failed_turns": 0,
+      "turns_per_second": 102.81,
+      "through_answer_ms": {
+        "p50": 67.94,
+        "p95": 78.65
+      },
+      "through_audio_ms": {
+        "p50": 87.03,
+        "p95": 92.08
+      }
+    }
+  ]
+}

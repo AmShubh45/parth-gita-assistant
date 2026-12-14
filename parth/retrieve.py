@@ -50,7 +50,22 @@ class Retriever:
             df.update(c.keys())
         n = len(self.docs)
         self.idf = {w: math.log(1 + (n - f + 0.5) / (f + 0.5)) for w, f in df.items()}
-        self._kw = [(s, [k.lower() for k in s["keywords"]]) for s in kb.situations]
+        # Compile once instead of rebuilding keyword regular expressions on
+        # every turn. Keep topic order and the original language boundaries.
+        self._kw = []
+        for s in kb.situations:
+            devanagari, stems, patterns = [], set(), []
+            for k in s["keywords"]:
+                k = k.lower()
+                if not re.search(r"[a-z]", k):
+                    devanagari.append(k)
+                else:
+                    if " " not in k and "-" not in k:
+                        stems.add(self._stem(k))
+                    patterns.append(re.escape(k))
+            regex = re.compile(r"(?<![a-z])(?:" + "|".join(patterns) + r")(?![a-z])") if patterns else None
+            self._kw.append((s["id"], devanagari, stems, regex))
+        self._by_id = {s["id"]: s for s in kb.situations}
 
     @staticmethod
     def _stem(word: str) -> str:
@@ -61,21 +76,15 @@ class Retriever:
         return word
 
     def situations_in(self, text: str) -> list[str]:
+        if not text:
+            return []
         t = " " + re.sub(r"\s+", " ", text.lower()) + " "
         stems = {self._stem(w) for w in re.findall(r"[a-z]+", t)}
-        hits = []
-        for s, kws in self._kw:
-            for k in kws:
-                if not re.search(r"[a-z]", k):
-                    found = k in t  # Devanagari: match anywhere (Hindi inflects by suffix)
-                elif " " in k or "-" in k:
-                    found = re.search(rf"(?<![a-z]){re.escape(k)}(?![a-z])", t) is not None
-                else:
-                    found = self._stem(k) in stems or re.search(rf"(?<![a-z]){re.escape(k)}(?![a-z])", t) is not None
-                if found:
-                    hits.append(s["id"])
-                    break
-        return hits
+        return [
+            sid for sid, devanagari, keys, pattern in self._kw
+            if not stems.isdisjoint(keys) or any(k in t for k in devanagari)
+            or (pattern is not None and pattern.search(t))
+        ]
 
     def _bm25(self, q: list[str], doc: Counter, k1: float = 1.4, b: float = 0.75) -> float:
         dl = sum(doc.values())
@@ -88,8 +97,11 @@ class Retriever:
 
     def search(self, question: str, *, english: str = "", situation_ids: list[str] | None = None,
                k: int = 8) -> tuple[list[Candidate], list[str]]:
-        sits = list(dict.fromkeys((situation_ids or []) + self.situations_in(question) + self.situations_in(english)))
-        by_id = {s["id"]: s for s in self.kb.situations}
+        by_id = self._by_id
+        hints = [s for s in (situation_ids or []) if isinstance(s, str) and s in by_id]
+        sits = list(dict.fromkeys(hints + self.situations_in(question) + self.situations_in(english)))
+        if k <= 0:
+            return [], sits
         q = _tokens(question + " " + english + " " + " ".join(by_id[s]["en"] for s in sits if s in by_id))
         scores: dict[str, float] = {}
         tags: dict[str, list[str]] = {}

@@ -10,26 +10,41 @@ GET  /api/recite       every verse with its signed recitation piece, for the You
 GET  /api/verses?q=    verified verses for the voice model's find_verses tool (and the page's cards)
 POST /api/triage       {"text": "..."} -> crisis check on what the person said
 POST /api/live/event   voice-session milestones from the page, logged (no audio, no transcripts)
-POST /api/feedback     {"question", "verse", "helpful"} -> logged
+POST /api/feedback     {"question", "verse", "helpful"} -> only boolean logged
 GET  /api/verse/x.y    one verse
-GET  /healthz
+GET  /healthz (liveness), /readyz (deployment readiness)
 """
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
+
+import httpx
+import io
+import sqlite3
+import time
+import wave
+import struct
+from collections import OrderedDict
 import base64
 import hmac
 import json
 import logging
 import os
 from pathlib import Path
+from typing import Literal, Annotated
+from uuid import UUID
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Query
+from fastapi.exceptions import RequestValidationError
+from starlette.datastructures import MutableHeaders, Headers
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict, StringConstraints
 
-from .engine import Engine
+from .engine import Answer, Engine, risk_answer
+from .pilot_access import PilotAccess
+from .metrics import MetricsMiddleware, record
 from .guard import AnswerCache, DailyBudget, RateLimiter
 from . import live, speech
 from .kb import SPEAKER_HI, KnowledgeBase
@@ -41,24 +56,154 @@ logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
 log = logging.getLogger("parth")
 STATIC = Path(__file__).resolve().parent / "static"
 
-app = FastAPI(title="Gita Sarathi", version="2.1", docs_url=None, redoc_url=None)
-app.mount("/static", StaticFiles(directory=STATIC), name="static")
+CLASSIC = os.environ.get("PARTH_ENABLE_CLASSIC", "1") == "1"
+REQUIRE_AI = os.environ.get("PARTH_REQUIRE_AI", "0") == "1"
+ANSWER_TIMEOUT = int(os.environ.get("PARTH_ANSWER_TIMEOUT", "60"))
+MAX_INFLIGHT = int(os.environ.get("PARTH_MAX_INFLIGHT", "16"))
+if min(ANSWER_TIMEOUT, MAX_INFLIGHT) <= 0:
+    raise ValueError("Timeout and request capacity must be positive")
+
+
+class PilotStatic(StaticFiles):
+    async def get_response(self, path, scope):
+        # Serve HTML through its dedicated routes with the intended content security policy.
+        if path.lower().endswith(".html"):
+            return Response(status_code=404)
+        return await super().get_response(path, scope)
+
+
+class ApiBoundary:
+    """Limit request bytes before FastAPI parses them, including transfer-encoded input."""
+    def __init__(self, app):
+        self.app = app
+        self.inflight = 0
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        path = scope["path"]
+        api = path.startswith("/api/")
+        sensitive = api or path in ("/healthz", "/readyz")
+        async def secured(message):
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers["X-Content-Type-Options"] = "nosniff"
+                headers["Referrer-Policy"] = "no-referrer"
+                headers["X-Frame-Options"] = "DENY"
+                if sensitive:
+                    headers["Cache-Control"] = "no-store"
+                if message["status"] == 429:
+                    headers.setdefault("Retry-After", "60")
+            await send(message)
+
+        async def reject(code, reason):
+            await JSONResponse({"error": reason}, status_code=code)(scope, receive, secured)
+
+        if not CLASSIC and (path == "/classic" or path.startswith("/api/live/") or
+                            path in ("/api/recite", "/api/feedback", "/api/verses")):
+            return await reject(404, "unavailable")
+        if not api:
+            return await self.app(scope, receive, secured)
+        if self.inflight >= MAX_INFLIGHT:
+            return await reject(503, "busy")
+        self.inflight += 1
+        try:
+            headers = Headers(scope=scope)
+            if headers.get("sec-fetch-site") == "cross-site":
+                return await reject(403, "cross_site")
+            if scope["method"] != "POST":
+                return await self.app(scope, receive, secured)
+            limit = 1_600_000 if path == "/api/voice" else 64_000
+            if headers.get("content-encoding", "identity") != "identity":
+                return await reject(415, "unsupported_encoding")
+            size = headers.get("content-length")
+            if size and (not size.isdecimal() or len(size) > 10 or int(size) > limit):
+                return await reject(413, "body_too_large")
+            body = bytearray()
+            deadline = time.monotonic() + 15
+            while True:
+                try:
+                    msg = await asyncio.wait_for(receive(), deadline - time.monotonic())
+                except asyncio.TimeoutError:
+                    return await reject(408, "upload_timeout")
+                if msg["type"] == "http.disconnect":
+                    return
+                chunk = msg.get("body", b"")
+                if len(body) + len(chunk) > limit:
+                    return await reject(413, "body_too_large")
+                body.extend(chunk)
+                if not msg.get("more_body"):
+                    break
+            delivered = False
+            async def replay():
+                nonlocal delivered
+                if delivered:
+                    return await receive()
+                delivered = True
+                return {"type": "http.request", "body": bytes(body), "more_body": False}
+
+            await self.app(scope, replay, secured)
+        finally:
+            self.inflight -= 1
+
+
+class AttemptLimit:
+    """One process per free instance. Count provider attempts including retries and speech."""
+    def __init__(self):
+        self.remaining = int(os.environ.get("PARTH_PROVIDER_ATTEMPTS", "-1"))
+        self.used = 0
+
+    async def reserve(self, request):
+        if self.remaining == 0:
+            raise httpx.RequestError("Pilot provider allowance exhausted", request=request)
+        if self.remaining > 0:
+            self.remaining -= 1
+        self.used += 1
+
+
+@asynccontextmanager
+async def lifespan(app):
+    # One pool per worker. No app user headers or cookies are copied to the provider.
+    limits = httpx.Limits(max_connections=MAX_INFLIGHT, max_keepalive_connections=MAX_INFLIGHT, keepalive_expiry=40)
+    app.state.attempts = AttemptLimit()
+    async with httpx.AsyncClient(limits=limits, event_hooks={"request":[app.state.attempts.reserve]}) as client:
+        _gemini.client = speaker.client = live_speaker.client = client
+        try:
+            yield
+        finally:
+            _gemini.client = speaker.client = live_speaker.client = None
+
+
+app = FastAPI(lifespan=lifespan, title="Parth", version="2.1", docs_url=None, redoc_url=None, openapi_url=None)
+app.add_middleware(ApiBoundary)
+app.add_middleware(MetricsMiddleware)
+app.add_middleware(PilotAccess)
+app.mount("/static", PilotStatic(directory=STATIC), name="static")
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_input(request: Request, exc: RequestValidationError):
+    # Pydantic's default includes raw input, including transcripts and malformed audio.
+    return JSONResponse({"error": "invalid_input"}, status_code=422)
+
+
 _kb = KnowledgeBase.load()
-_gemini = Gemini()
+_gemini = Gemini(pilot=not CLASSIC)
 engine = Engine(_kb, _gemini if _gemini.available else None)
-budget, limiter, cache = DailyBudget(), RateLimiter(), AnswerCache()
-voice_budget = DailyBudget(int(os.environ.get("PARTH_DAILY_VOICE_LIMIT", "100")))
+budget, limiter, cache = DailyBudget(name="ai"), RateLimiter(), AnswerCache()
+voice_budget = DailyBudget(int(os.environ.get("PARTH_DAILY_VOICE_LIMIT", "100")), name="voice")
 voice_limiter = RateLimiter(per_minute=3)
 event_limiter = RateLimiter(per_minute=60)
-speaker = speech.Speaker(_gemini.key)
+speaker = speech.Speaker(_gemini.key, cache_size=0)
 turn_limiter = RateLimiter(per_minute=6)     # spoken questions per visitor per minute
 speak_limiter = RateLimiter(per_minute=40)   # spoken answer pieces per visitor per minute
 MAX_WAV = 1_100_000                           # about 34 s of 16 kHz mono 16-bit audio
 # The YouTube live stream (live/ on the streaming laptop) identifies itself with this shared secret and gets
 # separate budgets, so the stream never uses up website visitors' answers or voice, and vice versa.
 LIVE_TOKEN = os.environ.get("PARTH_LIVE_TOKEN", "").strip()
-live_budget = DailyBudget(int(os.environ.get("PARTH_LIVE_AI_LIMIT", "100")))
-live_speaker = speech.Speaker(_gemini.key, daily_limit=int(os.environ.get("PARTH_LIVE_TTS_LIMIT", "300")))
+live_budget = DailyBudget(int(os.environ.get("PARTH_LIVE_AI_LIMIT", "100")), name="live_ai")
+live_speaker = speech.Speaker(_gemini.key, daily_limit=int(os.environ.get("PARTH_LIVE_TTS_LIMIT", "300")),
+                              budget_name="live_tts", cache_size=0)
 live_limiter = RateLimiter(per_minute=60)
 
 RATE_MSG = {
@@ -68,25 +213,34 @@ RATE_MSG = {
 }
 
 
-class Ask(BaseModel):
-    question: str = Field(min_length=2, max_length=2000)
-    history: list[str] = Field(default_factory=list, max_length=6)  # earlier questions, for follow-ups
+class Input(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+HistoryItem = Annotated[str, StringConstraints(max_length=2000)]
+
+
+class Ask(Input):
+    mode: Literal["classic", "listen", "guide"] = "classic"
+    question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=2000)]
+    history: list[HistoryItem] = Field(default_factory=list, max_length=6)  # earlier questions, for follow-ups
     lang: str | None = Field(default=None, pattern="^(hi|hinglish|en)$")  # answer language; None: the question's own
 
 
-class Voice(BaseModel):
+class Voice(Input):
+    preview: bool = False
     audio: str = Field(min_length=100, max_length=1_500_000)  # base64 WAV
-    history: list[str] = Field(default_factory=list, max_length=6)
+    history: list[HistoryItem] = Field(default_factory=list, max_length=6)
     lang: str | None = Field(default=None, pattern="^(hi|hinglish|en)$")
 
 
-class Speak(BaseModel):
+class Speak(Input):
     text: str = Field(min_length=1, max_length=2500)
     lang: str = Field(pattern="^(en|hi|hinglish)$")
     sig: str = Field(max_length=64)
 
 
-class Triage(BaseModel):
+class Triage(Input):
     text: str = Field(max_length=4000)
 
 
@@ -95,26 +249,26 @@ LIVE_EVENTS = {"token_ok", "token_error", "start_error", "mic_denied", "setup_co
                "user_interrupt", "echo_ignored", "voice_error", "tts_fallback"}
 
 
-class LiveEvent(BaseModel):
+class LiveEvent(Input):
     sid: str = Field(max_length=40)
     event: str = Field(max_length=40)
     detail: str = Field(default="", max_length=300)
 
 
-class Feedback(BaseModel):
+class Feedback(Input):
     question: str = Field(max_length=2000)
     verse: str = Field(max_length=20)
     helpful: bool
 
 
 def _client(request: Request) -> str:
-    fwd = request.headers.get("x-forwarded-for", "")
-    return fwd.split(",")[0].strip() or (request.client.host if request.client else "?")
+    # Let Uvicorn validate forwarded addresses against its trusted peer list.
+    return request.client.host if request.client else "?"
 
 
 def _broadcaster(request: Request) -> bool:
     got = request.headers.get("x-live-token", "")
-    return bool(LIVE_TOKEN) and hmac.compare_digest(got.encode(), LIVE_TOKEN.encode())
+    return CLASSIC and bool(LIVE_TOKEN) and hmac.compare_digest(got.encode(), LIVE_TOKEN.encode())
 
 
 def _history(items: list[str]) -> list[str]:
@@ -132,41 +286,131 @@ def _cache_key(question: str, lang: str | None) -> str:
 def _public(ans) -> dict:
     """An answer as the page receives it: no internal trace, plus the pieces to speak it aloud.
     A fallback says briefly why (shown only in the page's debug log)."""
+    if ans.kind in {"answer", "fallback", "no_match", "listen", "off_topic", "crisis", "harm_others", "danger"}:
+        record("answer." + ans.kind)
     out = ans.to_dict()
-    trace = out.pop("trace", None) or {}
+    out.pop("trace", None)
     if ans.kind == "fallback":
-        out["why"] = str(trace.get("fallback_reason", ""))[:120]
+        out["why"] = "verified_verses_only"
     out["speech"] = speech.speech_items(out, _sign_key())
+    return out
+
+
+def _pilot_reply(ans: Answer) -> dict:
+    out = _public(ans)
+    out.pop("why", None)
+    if ans.kind in ("crisis", "danger", "harm_others"):
+        out["speech"] = []
+        return out
+    if ans.kind == "fallback":
+        out["opening"] = {
+            "en": "A verse to explore",
+            "hi": "चिंतन के लिए एक श्लोक",
+            "hinglish": "Vichaar ke liye ek shlok",
+        }[ans.lang]
+    script = speech.script(out)
+    if 0 < len(script) <= 2500:
+        out["speech"] = [{"text": script, "sig": speech.sign(_sign_key(), ans.lang, script)}]
+    for card in out["verses"]:
+        card["recite"] = {"text": card["sanskrit"], "sig": speech.sign(_sign_key(), "hi", card["sanskrit"])}
     return out
 
 
 @app.get("/")
 def home() -> FileResponse:
+    return FileResponse(STATIC / "pilot.html", headers={
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": "default-src 'self'; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'",
+        "Permissions-Policy": "microphone=(self), camera=(), geolocation=()",
+    })
+
+
+@app.get("/classic")
+def classic() -> FileResponse:
     return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/api/pilot/usage")
+def pilot_usage():
+    if not os.getenv("PARTH_PILOT_PASSWORD") or not hasattr(app.state,"attempts"):
+        raise HTTPException(404)
+    return {"attempts":app.state.attempts.used,"remaining":app.state.attempts.remaining}
 
 
 @app.get("/healthz")
 def healthz() -> dict:
-    return {"ok": True, "answerable_verses": len(_kb.answerable), "model": bool(engine.llm),
-            "ai_answers_today": budget.used, "ai_daily_limit": budget.limit, "tts_today": speaker.used,
-            "live_stream": {"enabled": bool(LIVE_TOKEN), "ai_today": live_budget.used, "tts_today": live_speaker.used}}
+    status = {"ok": True, "answerable_verses": len(_kb.answerable), "model": bool(engine.llm)}
+    if CLASSIC:
+        try:
+            status.update({"ai_answers_today": budget.used, "ai_daily_limit": budget.limit,
+                           "tts_today": speaker.used, "live_stream": {"enabled": bool(LIVE_TOKEN),
+                           "ai_today": live_budget.used, "tts_today": live_speaker.used}})
+        except sqlite3.Error:
+            status["budget_unavailable"] = True
+    return status
+
+
+@app.get("/readyz")
+def ready():
+    assets = ("pilot.html", "pilot.css", "pilot.js", "audio.js", "landscape.js", "capture.worklet.js")
+    available = len(_kb.answerable) >= 480 and all((STATIC / name).is_file() for name in assets)
+    try:
+        _ = budget.used
+    except sqlite3.Error:
+        available = False
+    ok = available and (not REQUIRE_AI or _gemini.available)
+    return JSONResponse({"ready": ok, "model_configured": _gemini.available}, status_code=200 if ok else 503)
+
+
+def _valid_audio(audio: bytes) -> bool:
+    if not 8044 <= len(audio) <= MAX_WAV or int.from_bytes(audio[4:8], "little") != len(audio) - 8:
+        return False
+    try:
+        with wave.open(io.BytesIO(audio), "rb") as src:
+            frames = src.getnframes()
+            return (src.getnchannels() == 1 and src.getframerate() == 16000 and src.getsampwidth() == 2
+                    and src.getcomptype() == "NONE" and 4000 <= frames <= 34 * 16000
+                    and len(src.readframes(frames)) == 2 * frames)
+    except (wave.Error, EOFError, ValueError, struct.error, RuntimeError):
+        return False
+
+
+async def _bounded_answer(question: str, *, use_model: bool, **kwargs) -> Answer:
+    try:
+        return await asyncio.wait_for(engine.answer(question, use_model=use_model, **kwargs), ANSWER_TIMEOUT)
+    except (asyncio.TimeoutError, LLMError):
+        log.warning("Answer provider unavailable, serving local response")
+        return await engine.answer(question, use_model=False, **kwargs)
+
+
+_fallbacks: OrderedDict[str, tuple[int, float]] = OrderedDict()
 
 
 @app.post("/api/ask")
 async def ask(body: Ask, request: Request):
-    live = _broadcaster(request)
+    lang = body.lang or detect(body.question)
+    safety = triage(body.question, lang)
+    if safety.kind != "ok":
+        urgent = Answer(safety.kind, lang, safety.message)
+        return _public(urgent) if CLASSIC and body.mode == "classic" else _pilot_reply(urgent)
+    if not CLASSIC and body.mode == "classic":
+        return JSONResponse({"error": "choose_listen_or_guide"}, status_code=422)
+    live = _broadcaster(request) and body.mode == "classic"
     if not (live_limiter.allow("live") if live else limiter.allow(_client(request))):
-        return JSONResponse({"kind": "rate_limited", "lang": detect(body.question),
-                             "opening": RATE_MSG[detect(body.question)], "verses": []}, status_code=429)
+        return JSONResponse({"kind": "rate_limited", "lang": lang,
+                             "opening": RATE_MSG[lang], "verses": []}, status_code=429)
     history = _history(body.history)
-    cached = None if history else cache.get(_cache_key(body.question, body.lang))
+    cached = None if history or not live else cache.get(_cache_key(body.question, body.lang))
     if cached:
         return cached
     use_model = bool(engine.llm) and (live_budget if live else budget).take()
-    ans = await engine.answer(body.question, use_model=use_model, history=history, lang=body.lang)
-    log.info("ask kind=%s lang=%s model=%s trace=%s", ans.kind, ans.lang, use_model, ans.trace)
+    ans = await _bounded_answer(body.question, use_model=use_model, history=history, lang=body.lang, mode=body.mode)
+    if body.mode == "guide" and ans.kind == "fallback":
+        ans.verses = ans.verses[:1]
+    if body.mode != "classic":
+        return _pilot_reply(ans)
     out = _public(ans)
-    if ans.kind == "answer" and not history:
+    if live and ans.kind == "answer" and not history:
         cache.put(_cache_key(body.question, body.lang), out)
     return out
 
@@ -175,6 +419,8 @@ async def ask(body: Ask, request: Request):
 async def voice(body: Voice, request: Request):
     """A spoken question: one model call transcribes and understands it, then the same grounded
     engine as typed questions answers it. The page speaks the answer with /api/speak."""
+    if not CLASSIC and not body.preview:
+        return JSONResponse({"error": "preview_required"}, status_code=422)
     if not engine.llm:
         return JSONResponse({"error": "voice_unavailable"}, status_code=503)
     if not turn_limiter.allow(_client(request)):
@@ -183,30 +429,33 @@ async def voice(body: Voice, request: Request):
         audio = base64.b64decode(body.audio, validate=True)
     except ValueError:
         return JSONResponse({"error": "bad_audio"}, status_code=400)
-    if audio[:4] != b"RIFF" or audio[8:12] != b"WAVE" or not 44 + 8000 <= len(audio) <= MAX_WAV:
+    if not _valid_audio(audio):
         return JSONResponse({"error": "bad_audio"}, status_code=400)
     if not budget.take():
         return JSONResponse({"error": "daily_limit"}, status_code=429)
     history = _history(body.history)
     try:
-        u = await engine.understand_audio(audio, history)
-    except LLMError as exc:
-        log.warning("voice transcription failed: %s", exc)
+        u = await asyncio.wait_for(engine.understand_audio(audio, history), timeout=25)
+        if not isinstance(u, dict) or not isinstance(u.get("transcript"), str):
+            raise LLMError("Invalid transcript response")
+    except (LLMError, asyncio.TimeoutError) as exc:
+        log.warning("voice transcription failed: %s", type(exc).__name__)
         return JSONResponse({"error": "transcribe_failed"}, status_code=502)
     transcript = (u.get("transcript") or "").strip()[:2000]
     if len(transcript) < 2:
         return {"transcript": "", "error": "no_speech"}
 
+    if body.preview:
+        lang = body.lang or detect(transcript)
+        check = triage(transcript, lang)
+        risk = risk_answer(u, lang) if check.kind == "ok" else Answer(check.kind, lang, check.message)
+        return JSONResponse({"transcript": transcript, "urgent": _pilot_reply(risk) if risk else None},
+                            headers={"Cache-Control": "no-store"})
+
     async def lines():
-        # the transcript goes out at once, so the page shows what it heard while the answer is written
         yield json.dumps({"transcript": transcript}, ensure_ascii=False) + "\n"
-        out = None if history else cache.get(_cache_key(transcript, body.lang))
-        if out is None:
-            ans = await engine.answer(transcript, use_model=True, understanding=u, history=history, lang=body.lang)
-            log.info("voice kind=%s lang=%s secs=%.1f trace=%s", ans.kind, ans.lang, (len(audio) - 44) / 32000, ans.trace)
-            out = _public(ans)
-            if ans.kind == "answer" and not history:
-                cache.put(_cache_key(transcript, body.lang), out)
+        ans = await _bounded_answer(transcript, use_model=True, understanding=u, history=history, lang=body.lang)
+        out = _public(ans)
         yield json.dumps({"answer": out}, ensure_ascii=False) + "\n"
 
     return StreamingResponse(lines(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store"})
@@ -214,30 +463,45 @@ async def voice(body: Voice, request: Request):
 
 @app.post("/api/speak")
 async def speak(body: Speak, request: Request):
-    if not hmac.compare_digest(body.sig, speech.sign(_sign_key(), body.lang, body.text)):
+    if not body.sig.isascii() or not hmac.compare_digest(body.sig, speech.sign(_sign_key(), body.lang, body.text)):
         return JSONResponse({"error": "unknown_text"}, status_code=403)
     live = _broadcaster(request)
     if not (live_limiter.allow("live-speak") if live else speak_limiter.allow(_client(request))):
         return JSONResponse({"error": "rate_limited"}, status_code=429)
-    audio = await (live_speaker if live else speaker).speak(body.text, body.lang)
+    try:
+        audio = await asyncio.wait_for((live_speaker if live else speaker).speak(body.text, body.lang), 35)
+    except asyncio.TimeoutError:
+        audio = None
     if not audio:
         return Response(status_code=204)  # the page reads it with the browser's own voice
-    return Response(audio, media_type="audio/wav", headers={"Cache-Control": "private, max-age=86400"})
+    return Response(audio, media_type="audio/wav", headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/live/token")
-async def live_token(request: Request, attempt: int = 0):
+async def live_token(request: Request, attempt: int = Query(default=0, ge=0, lt=len(live.LIVE_MODELS))):
     if not _gemini.available:
         return JSONResponse({"error": "voice_unavailable"}, status_code=503)
     if not voice_limiter.allow(_client(request)):
         return JSONResponse({"error": "rate_limited"}, status_code=429)
-    if attempt == 0 and not voice_budget.take():
-        return JSONResponse({"error": "daily_limit"}, status_code=429)
-    model = live.LIVE_MODELS[min(attempt, len(live.LIVE_MODELS) - 1)]
+    client = _client(request)
+    if attempt == 0:
+        if not voice_budget.take():
+            return JSONResponse({"error": "daily_limit"}, status_code=429)
+    else:
+        ticket = _fallbacks.pop(client, None)
+        if not ticket or ticket[0] != attempt or ticket[1] <= time.monotonic():
+            return JSONResponse({"error": "start_new_session"}, status_code=429)
+    # Each counted session permits one ordered attempt per fallback model.
+    if attempt + 1 < len(live.LIVE_MODELS):
+        _fallbacks[client] = (attempt + 1, time.monotonic() + 60)
+        _fallbacks.move_to_end(client)
+        while len(_fallbacks) > 1000:
+            _fallbacks.popitem(last=False)
+    model = live.LIVE_MODELS[attempt]
     try:
-        token = await asyncio.to_thread(live.mint_token, _gemini.key, model)
+        token = await asyncio.wait_for(asyncio.to_thread(live.mint_token, _gemini.key, model), 15)
     except Exception as exc:  # the SDK raises several error types; the page falls back to typing
-        log.warning("live token failed for %s: %s", model, exc)
+        log.warning("live token failed for %s: %s", model, type(exc).__name__)
         return JSONResponse({"error": "token_failed"}, status_code=502)
     return {"token": token, "model": model, "ws_url": live.WS_URL, "session_minutes": live.SESSION_MINUTES,
             "more_models": attempt + 1 < len(live.LIVE_MODELS)}
@@ -263,7 +527,7 @@ def recite() -> dict:
 
 
 @app.get("/api/verses")
-def verses(q: str, k: int = 3) -> dict:
+def verses(q: str = Query(max_length=500), k: int = Query(default=3, ge=1, le=5)) -> dict:
     """Verified verses for a situation: what the voice model may quote and what the page shows."""
     cands, sits = engine.retriever.search(q[:500], k=max(1, min(k, 5)))
     out = []
@@ -275,7 +539,6 @@ def verses(q: str, k: int = 3) -> dict:
                                                     "translation", "translation_source")},
                     "chapter_theme": ch["meaning"], "speaker_hindi": SPEAKER_HI.get(card.speaker, card.speaker),
                     "listener_hindi": SPEAKER_HI.get(card.addressed_to, card.addressed_to)})
-    log.info("find_verses q=%r -> %s", q[:200], [v["id"] for v in out])
     return {"verses": out, "situations": sits,
             "note": ("The translation is English. In an English conversation quote it exactly as given. In a Hindi or "
                      "Hinglish conversation do not read the English aloud: explain the verse in simple Hindi in your own "
@@ -287,8 +550,6 @@ def verses(q: str, k: int = 3) -> dict:
 def check(body: Triage) -> dict:
     lang = detect(body.text)
     t = triage(body.text, lang)
-    if t.kind != "ok":
-        log.warning("voice triage: %s", t.kind)
     return {"kind": t.kind, "lang": lang, "message": t.message}
 
 
@@ -303,13 +564,13 @@ async def live_event(request: Request):
         return JSONResponse({"ok": False}, status_code=422)
     if not event_limiter.allow(_client(request)):
         return JSONResponse({"ok": False}, status_code=429)
-    log.info("live_event sid=%s event=%s detail=%s", ev.sid, ev.event, ev.detail.replace("\n", " "))
+    log.info("live_event event=%s", ev.event)
     return {"ok": True}
 
 
 @app.post("/api/feedback")
 def feedback(body: Feedback) -> dict:
-    log.info("feedback verse=%s helpful=%s question=%r", body.verse, body.helpful, body.question[:200])
+    log.info("feedback helpful=%s", body.helpful)
     return {"ok": True}
 
 
@@ -321,3 +582,17 @@ def verse(ref: str) -> dict:
     return {"id": v.id, "speaker": v.speaker, "addressed_to": v.addressed_to, "sanskrit": v.sanskrit,
             "transliteration": v.transliteration, "translation": v.translation,
             "translation_status": "verified" if v.translation else "under review"}
+
+
+class PilotEvent(Input):
+    event: Literal["completed", "yes", "somewhat", "no", "unsafe", "incorrect", "irrelevant", "audio_error"]
+    participant: UUID | None = None
+    verse: str | None = Field(default=None, pattern=r"^\d{1,2}\.\d{1,3}$")
+
+
+@app.post("/api/pilot/event")
+async def pilot_event(body: PilotEvent, request: Request):
+    if not event_limiter.allow(_client(request)):
+        raise HTTPException(429, "Please try again later")
+    log.info("pilot event=%s", body.event)
+    return {"ok": True}

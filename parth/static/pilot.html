@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#fbf8ef">
+  <meta name="description" content="Explore Bhagavad Gita verses or talk through what is on your mind in Hindi, Hinglish or English.">
+  <title>Parth · A Gita companion</title>
+  <link rel="stylesheet" href="/static/pilot.css">
+  <script type="module" src="/static/pilot.js"></script>
+</head>
+<body>
+  <canvas id="landscape" aria-hidden="true"></canvas>
+  <header>
+    <div class="brand"><span aria-hidden="true">❧</span> Parth</div>
+    <select id="language" aria-label="Answer language">
+      <option value="">Auto language</option><option value="hi">हिन्दी</option>
+      <option value="hinglish">Hinglish</option><option value="en">English</option>
+    </select>
+    <button id="clear" hidden>Clear</button>
+    <button id="help">Get help</button>
+  </header>
+  <main>
+    <section id="welcome">
+      <h1>What’s on your mind?</h1>
+      <p lang="hi">मन में क्या चल रहा है?</p>
+    </section>
+    <section id="thread" role="log" aria-label="Conversation" aria-relevant="additions"></section>
+    <section id="controls">
+      <div class="switch" role="group" aria-label="How should Parth respond?">
+        <button id="listen" aria-pressed="false">Just listen</button>
+        <button id="guide" aria-pressed="true">Gita guidance</button>
+      </div>
+      <button id="mic" aria-label="Start recording" aria-describedby="hint">
+        <svg viewBox="0 0 32 32" width="34" height="34" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <rect x="11" y="3" width="10" height="17" rx="5"/><path d="M6 15a10 10 0 0 0 20 0M16 25v4M12 29h8"/>
+        </svg>
+      </button>
+      <label for="mic" id="hint">Tap to speak</label>
+      <button id="cancel" hidden>Cancel</button>
+      <p id="status" role="status"></p>
+      <form id="compose">
+        <textarea rows="1" id="message" autocomplete="off" spellcheck="false" placeholder="Or type your thoughts…" maxlength="2000" aria-label="Your message"></textarea>
+        <button id="send" aria-label="Send message" disabled>↑</button>
+      </form>
+      <div id="actions">
+        <button id="pause" hidden>Pause</button>
+        <button id="audio" hidden>Play reply</button>
+        <button id="report" hidden>Report</button>
+        <button id="done" hidden>Done</button>
+      </div>
+    </section>
+  </main>
+  <footer>Parth is an AI guide inspired by Krishna’s teachings. <button id="privacy">Privacy</button></footer>
+  <dialog id="consent" aria-labelledby="consentTitle">
+    <h2 id="consentTitle">Before we begin</h2>
+    <p>For adults in India. AI guidance and translations checked against scanned pages can contain errors. Use Get help for urgent support.</p>
+    <p>When enabled, Google Gemini processes your message and up to two earlier messages. Recordings upload for transcription when you tap stop or after 30 seconds. Tap Cancel before upload to discard them. Playback can use Google or device speech services. Provider data policies apply.</p>
+    <p>Clear erases this page’s conversation. It cannot recall data already sent. Avoid identifying details.</p>
+    <label id="dictation" hidden><input type="checkbox" id="allowDictation"> Allow browser dictation when Gemini is offline. Audio may go to the browser’s provider immediately, even if I cancel.</label>
+    <label><input type="checkbox" id="adult" required> I’m 18+ and agree to this processing.</label>
+    <label><input type="checkbox" id="measure"> Optional — let Parth count when I tap Done. No device ID or message is included.</label>
+    <p id="consentError" role="alert"></p>
+    <div><button id="revoke" hidden>Withdraw and clear</button><button id="decline">Cancel</button><button class="primary" id="accept">Continue</button></div>
+  </dialog>
+  <dialog id="support" aria-labelledby="supportTitle">
+    <h2 id="supportTitle">Speak with someone</h2>
+    <p>In immediate danger in India? Call emergency services.</p>
+    <a href="tel:112">Call 112</a>
+    <p>For mental health support in India, Tele-MANAS is available 24 hours a day.</p>
+    <a href="tel:14416">Call 14416</a>
+    <p>If it’s safe, reach out to someone you trust.</p>
+    <form method="dialog"><button>Close</button></form>
+  </dialog>
+  <dialog id="feedback" aria-labelledby="feedbackTitle">
+    <h2 id="feedbackTitle"></h2><p></p><div></div>
+    <form method="dialog"><button>Cancel</button></form>
+  </dialog>
+</body>
+</html>

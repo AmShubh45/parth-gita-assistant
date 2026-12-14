@@ -10,6 +10,8 @@ from functools import cached_property
 from pathlib import Path
 
 KB_DIR = Path(__file__).resolve().parent.parent / "kb"
+# Suppress damaged OCR without rewriting source records. Restore only after editorial review.
+QUARANTINED = frozenset({"BG 6.26", "BG 6.31", "BG 3.27", "BG 12.8"})
 SPEAKER_HI = {"Krishna": "श्रीकृष्ण", "Arjuna": "अर्जुन", "Sanjaya": "संजय", "Dhritarashtra": "धृतराष्ट्र"}
 
 
@@ -44,7 +46,7 @@ class KnowledgeBase:
     def load(cls, kb_dir: Path = KB_DIR) -> "KnowledgeBase":
         raw = json.loads((kb_dir / "verses.json").read_text("utf-8"))["verses"]
         tr = json.loads((kb_dir / "translations" / "swarupananda.json").read_text("utf-8"))
-        verified = {k: v["text"] for k, v in tr["verses"].items() if v["verified"]}
+        verified = {k: v["text"] for k, v in tr["verses"].items() if v["verified"] and k not in QUARANTINED}
         verses = {}
         for v in raw:
             verses[v["id"]] = Verse(

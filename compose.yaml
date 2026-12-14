@@ -1,0 +1,24 @@
+services:
+  parth:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      GEMINI_API_KEY: ${GEMINI_API_KEY:?Set GEMINI_API_KEY via your secret manager}
+      PARTH_BUDGET_DB: /data/usage.db
+      PARTH_DAILY_AI_LIMIT: ${PARTH_DAILY_AI_LIMIT:-100}
+      PARTH_DAILY_TTS_LIMIT: ${PARTH_DAILY_TTS_LIMIT:-100}
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
+    volumes:
+      - usage:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped
+    stop_grace_period: 80s
+volumes:
+  usage:

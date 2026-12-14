@@ -187,7 +187,7 @@ footer p{margin:0 0 6px}
   <main id="thread" aria-live="polite"></main>
 
   <footer>
-    <p>Every verse shows the original Sanskrit and a verified public-domain translation (Swami Swarupananda, 1909). Explanations are written for you and checked against the sources; they are not a substitute for a teacher, doctor or counsellor. Your voice is used only to understand your question and is not stored.</p>
+    <p>Translations from Swami Swarupananda (1909) were checked against scanned pages using OCR. Transcription and AI guidance can contain errors. Google Gemini can process speech, messages and recent context. Playback can use device speech services. Provider data policies apply.</p>
     <p>If you are in distress, please call <a href="tel:14416">Tele-MANAS 14416</a> (India, free, 24×7).</p>
   </footer>
 </div>
@@ -311,7 +311,7 @@ footer p{margin:0 0 6px}
   function crisisBox(message) {
     const box = el("div", "crisis", message);
     const lines = el("div", "lines");
-    [["tel:14416", "Tele-MANAS 14416"], ["tel:18008914416", "1-800-891-4416"], ["tel:18005990019", "KIRAN 1800-599-0019"], ["tel:112", "112"]]
+    [["tel:14416", "Tele-MANAS 14416"], ["tel:112", "112"]]
       .forEach(([href, label]) => { const a = el("a", null, label); a.href = href; lines.append(a); });
     box.append(lines);
     return box;

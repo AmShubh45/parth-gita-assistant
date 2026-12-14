@@ -19,8 +19,12 @@ import time
 import wave
 from collections import OrderedDict
 
+from contextlib import nullcontext
+
 import httpx
 
+from .guard import DailyBudget
+from .metrics import provider
 from .kb import SPEAKER_HI
 
 log = logging.getLogger(__name__)
@@ -115,23 +119,22 @@ def wav(pcm: bytes, rate: int = 24000) -> bytes:
 class Speaker:
     """Gemini TTS with a model fallback chain, an LRU cache and a daily cap."""
 
-    def __init__(self, api_key: str, daily_limit: int | None = None, cache_size: int = 300):
+    def __init__(self, api_key: str, daily_limit: int | None = None, cache_size: int = 300, budget_name: str = "tts"):
+        self.client: httpx.AsyncClient | None = None
         self.key = api_key
         self.limit = daily_limit if daily_limit is not None else int(os.environ.get("PARTH_DAILY_TTS_LIMIT", "600"))
-        self.day, self.used = "", 0
+        self.budget = DailyBudget(self.limit, name=budget_name)
         self.cache: OrderedDict[str, bytes] = OrderedDict()
         self.cache_size = cache_size
         self._dead: dict[str, float] = {}
         self.preferred = ""  # the model that last worked: kept first, so the voice does not change between pieces
 
+    @property
+    def used(self):
+        return self.budget.used
+
     def _take(self) -> bool:
-        today = time.strftime("%Y-%m-%d", time.gmtime())
-        if today != self.day:
-            self.day, self.used = today, 0
-        if self.used >= self.limit:
-            return False
-        self.used += 1
-        return True
+        return self.budget.take()
 
     async def speak(self, text: str, lang: str) -> bytes | None:
         """WAV bytes, or None (no key, cap reached, or every model failed): the page then uses its own voice."""
@@ -145,7 +148,7 @@ class Speaker:
         if not self._take():
             return None
         order = sorted(TTS_MODELS, key=lambda m: m != self.preferred)
-        async with httpx.AsyncClient(timeout=40) as client:
+        async with (nullcontext(self.client) if self.client else httpx.AsyncClient()) as client:
             for model in order:
                 if time.monotonic() - self._dead.get(model, -1e9) < 3600:
                     continue
@@ -154,23 +157,27 @@ class Speaker:
                                "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": VOICE}}}}}
                 try:
                     r = await client.post(f"{_API}/models/{model}:generateContent",
-                                          headers={"x-goog-api-key": self.key}, json=payload)
+                                          headers={"x-goog-api-key": self.key}, json=payload, timeout=30)
                 except httpx.HTTPError as exc:
                     log.warning("tts %s network error: %s", model, type(exc).__name__)
                     continue
+                provider("tts", r.status_code)
                 if r.status_code in (404, 400) or r.status_code == 429:
                     self._dead[model] = time.monotonic()
-                    log.info("tts %s unavailable (%s): %s", model, r.status_code, r.text[:160])
+                    log.info("tts %s unavailable (%s)", model, r.status_code)
                     continue
                 if r.status_code >= 400:
                     log.warning("tts %s HTTP %s", model, r.status_code)
                     continue
                 try:
-                    part = next(p for p in r.json()["candidates"][0]["content"]["parts"] if "inlineData" in p)
-                    pcm = base64.b64decode(part["inlineData"]["data"])
+                    body = r.json()
+                    part = next(p for p in body["candidates"][0]["content"]["parts"] if "inlineData" in p)
+                    pcm = base64.b64decode(part["inlineData"]["data"], validate=True)
                     mime = part["inlineData"].get("mimeType", "")
                     rate = int(mime.split("rate=")[1].split(";")[0]) if "rate=" in mime else 24000
-                except (KeyError, IndexError, StopIteration, ValueError):
+                    if not pcm or len(pcm) % 2 or len(pcm) > 8_000_000 or not 8000 <= rate <= 48000:
+                        raise ValueError("Invalid audio")
+                except (KeyError, IndexError, StopIteration, ValueError, TypeError, AttributeError):
                     log.warning("tts %s returned no audio", model)
                     continue
                 audio = wav(louder(pcm), rate)

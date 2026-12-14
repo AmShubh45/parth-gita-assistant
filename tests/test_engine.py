@@ -227,7 +227,7 @@ def test_http_api_and_page():
     from parth.app import app
     client = TestClient(app)
     assert client.get("/healthz").json()["answerable_verses"] >= 480
-    page = client.get("/")
+    page = client.get("/classic")
     assert page.status_code == 200 and "गीता सारथी" in page.text and "Gita Sarathi" in page.text
     assert "बोलकर पूछें" in page.text and "बातचीत मोड" in page.text and "Live" in page.text
     assert client.get("/static/capture.worklet.js").status_code == 200
@@ -425,7 +425,7 @@ def test_voice_endpoint_guards(voice_app, monkeypatch):
     good = base64.b64encode(_wav()).decode()
     assert client.post("/api/voice", json={"audio": good}).json() == {"transcript": "", "error": "no_speech"}
     assert client.post("/api/voice", json={"audio": base64.b64encode(b"x" * 9000).decode()}).status_code == 400  # not a WAV
-    assert client.post("/api/voice", json={"audio": base64.b64encode(_wav(40)).decode()}).status_code == 422      # too long
+    assert client.post("/api/voice", json={"audio": base64.b64encode(_wav(40)).decode()}).status_code == 413      # too long
     assert client.post("/api/voice", json={"audio": "not base64!" * 20}).status_code == 400
     client2, _ = voice_app({"understand": LLMError("Gemini quota reached")})
     assert client2.post("/api/voice", json={"audio": good}).json()["error"] == "transcribe_failed"
@@ -460,3 +460,44 @@ def test_spoken_question_in_a_chosen_language(voice_app):
     a = _lines(client.post("/api/voice", json={"audio": base64.b64encode(_wav()).decode(), "lang": "en"}))[1]["answer"]
     assert a["lang"] == "en"      # the scripted Hindi explanation fails the English check, so it falls back in English
     assert all(item["text"].isascii() for item in a["speech"][1:])
+
+
+def test_pilot_transcript_requires_confirmation_and_respects_edit(voice_app):
+    import base64
+    from parth import app as api
+    script = {"understand": {**UNDERSTAND, "transcript": "I get angry"},
+              "select": SELECT, "compose": {**GOOD_HI, "verses": GOOD_HI["verses"][:1]},
+              "verify": {"ok": True, "problems": []}}
+    client, llm = voice_app(script)
+    assert "Just listen" in client.get("/").text
+    preview = client.post("/api/voice", json={"audio": base64.b64encode(_wav()).decode(), "preview": True})
+    assert preview.json() == {"transcript": "I get angry", "urgent": None}
+    assert [name for name, _ in llm.calls] == ["understand"]
+    question = "मुझे बहुत गुस्सा आता है"
+    answer = client.post("/api/ask", json={"question": question, "mode": "guide"}).json()
+    assert question in llm.calls[1][1]
+    assert answer["kind"] == "answer" and len(answer["verses"]) == 1
+    assert answer["verses"][0]["recite"]["text"] == answer["verses"][0]["sanskrit"]
+    assert api.cache.get(question) is None and api.speaker.cache_size == 0
+
+
+def test_pilot_listener_checks_reply_and_skips_scripture(voice_app):
+    client, llm = voice_app({"understand": UNDERSTAND, "listen": {"reply": "What felt unfair?"},
+                             "verify": {"ok": True, "problems": []}})
+    reply = client.post("/api/ask", json={"question": "It hurts", "mode": "listen", "history": ["I feel angry"]}).json()
+    assert reply["opening"] == "What felt unfair?" and not reply["verses"]
+    assert [step for step, _ in llm.calls] == ["understand", "listen", "verify"]
+    assert "I feel angry" in llm.calls[1][1]
+
+
+def test_pilot_safety_precedes_quota_and_transcript_confirmation(voice_app, monkeypatch):
+    import base64
+    from parth import app as api
+    client, llm = voice_app({"understand": {**UNDERSTAND, "transcript": "I feel trapped", "risk": "danger"}})
+    preview = client.post("/api/voice", json={"audio": base64.b64encode(_wav()).decode(), "preview": True}).json()
+    assert preview["urgent"]["kind"] == "danger" and not preview["urgent"]["speech"]
+    monkeypatch.setattr(api, "limiter", api.RateLimiter(per_minute=0))
+    for text in ["My husband hits me", "मुझे मारता है", "woh mujhe maarta hai"]:
+        reply = client.post("/api/ask", json={"question": text, "mode": "listen"}).json()
+        assert reply["kind"] == "danger" and "112" in reply["opening"]
+    assert len(llm.calls) == 1
