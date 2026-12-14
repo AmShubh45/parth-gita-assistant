@@ -108,4 +108,4 @@ def test_pilot_provider_pipeline(approve):
     assert result.verses[0].translation == KnowledgeBase.load().get("2.47").translation
     assert bool(result.verses[0].meaning) == approve
     assert calls[0][1] != calls[1][1]
-    assert calls[-2:] == [("opening","gemini-3.5-flash-lite"),("ok","gemini-3.1-flash-lite")]
+    assert calls[-2:] == [("opening","gemini-3.1-flash-lite"),("ok","gemini-3.5-flash-lite")]

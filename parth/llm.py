@@ -75,13 +75,9 @@ class Gemini:
             raise LLMError("GEMINI_API_KEY is not set")
         models = CHECK_MODELS if step == "verify" else (SMART_MODELS if smart else FAST_MODELS)
         if self.pilot:
-            # Keep the verifier separate from both pilot writers. Limit request fan-out.
-            if step == "verify":
-                models = ("gemini-3.1-flash-lite", "gemini-2.5-flash-lite")
-            elif step in ("compose", "listen"):
-                models = ("gemini-3.5-flash-lite", "gemini-3.5-flash")
-            else:
-                models = FAST_MODELS[:2]
+            # Prefer a different verifier. The secondary route remains available during outages.
+            pair = ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite")
+            models = pair[::-1] if step == "verify" else pair
         last = "no Gemini model available"
         async with (nullcontext(self.client) if self.client else httpx.AsyncClient()) as client:
             for model in models:
