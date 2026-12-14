@@ -24,7 +24,27 @@ function wavFrom(chunks, rate) {
   return buffer;
 }
 
-export async function capture(signal, finish) {
+// Detect a sustained quiet interval after actual voice energy, never on initial silence.
+export function pauseDetector() {
+  let loud = 0, quiet = 0, peak = 0;
+  return samples => {
+    let sum = 0;
+    for (const x of samples) sum += x * x;
+    const rms = Math.sqrt(sum / samples.length) / 32768;
+    peak = Math.max(rms, peak * .995);
+    if (rms > Math.max(.012, Math.min(.04, peak * .12))) {
+      loud += samples.length;
+      quiet = 0;
+    } else {
+      quiet += samples.length;
+      if (quiet > 8000 && loud < 4800) loud = 0;
+    }
+    return loud >= 4800 && quiet >= 22400;
+  };
+}
+
+export async function capture(signal, finish, automatic = false) {
+  const paused = pauseDetector();
   const context = new AudioContext();
   const chunks = [];
   let stream;
@@ -51,7 +71,7 @@ export async function capture(signal, finish) {
       const samples = new Int16Array(event.data.pcm).subarray(0, 480000 - captured);
       captured += samples.length;
       chunks.push(samples);
-      if (captured >= 480000) finish();
+      if (captured >= 480000 || (automatic && paused(samples))) finish();
     };
     context.createMediaStreamSource(stream).connect(node).connect(context.destination);
     timer = setTimeout(finish, 30000);

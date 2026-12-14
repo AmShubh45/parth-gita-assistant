@@ -80,7 +80,8 @@ def test_pilot_provider_pipeline(approve):
     outputs = {
         "topic":{"topic":"life_question","crisis":False,"risk":"none","english":"I worry about exam results",
                  "situations":["results_anxiety"]},
-        "verses":{"verses":[{"id":"BG 2.47","why":"Outcome and action"}]},
+        "id":{"id":"BG 2.47","opening":"Exams can feel uncertain.","meaning":"Focus on your work.",
+              "application":"Try a practice question."},
         "opening":{"opening":"Exams can feel uncertain.","verses":[{"id":"BG 2.47",
               "context":"Krishna speaks to Arjuna.","meaning":"You can choose what to work on.",
               "application":"Try a practice question."}],"closing":"What task is next?"},
@@ -108,4 +109,20 @@ def test_pilot_provider_pipeline(approve):
     assert result.verses[0].translation == KnowledgeBase.load().get("2.47").translation
     assert bool(result.verses[0].meaning) == approve
     assert calls[0][1] != calls[1][1]
-    assert calls[-2:] == [("opening","gemini-3.1-flash-lite"),("ok","gemini-3.5-flash-lite")]
+    assert len(calls) == (4 if approve else 6)
+    assert calls[-2:] == [("id","gemini-3.1-flash-lite"),("ok","gemini-3.5-flash-lite")]
+
+
+def test_truncated_response_retries_and_never_renders_unchecked_text():
+    calls=[]
+    def handler(req):
+        calls.append(req)
+        return httpx.Response(200,json={"candidates":[{"finishReason":"MAX_TOKENS"}]})
+    async def run():
+        provider=Gemini("test",pilot=True)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            provider.client=c
+            with pytest.raises(LLMError):
+                await provider.json("compose","test","test",_VERIFY_SCHEMA)
+    asyncio.run(run())
+    assert len(calls)==2 and calls[0].url!=calls[1].url

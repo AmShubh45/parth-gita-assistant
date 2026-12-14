@@ -188,6 +188,43 @@ def exercise(browser, url, screenshots):
     p.close()
     print("PASS rate limit, retry, Hindi listening, clear and urgent response without playback")
 
+    p = new(390, 844)
+    p.route("**/healthz", lambda route: route.fulfill(json={"model": True}))
+    fixture = {"kind":"answer","lang":"en","opening":"It sounds like the wait is hard.",
+               "verses":[{"ref":"2.47","sanskrit":"कर्मण्येवाधिकारस्ते","transliteration":"karmaṇy-evādhikāras te",
+                          "translation":"Source text fixture","translation_source":"Fixture",
+                          "context":"Krishna speaks to Arjuna.","meaning":"Your effort is in your hands.",
+                          "application":"Choose one topic to revise today."}],"speech":[]}
+    p.route("**/api/voice", lambda route: route.fulfill(json={"transcript":"I worry about results.","answer":fixture}))
+    p.goto(url)
+    expect(p.locator("#quick")).not_to_be_checked()
+    p.check("#quick")
+    p.click("#mic")
+    consent(p)
+    expect(p.locator("#status")).to_have_text("Listening…")
+    p.wait_for_timeout(600)
+    p.click("#mic")
+    expect(p.locator("#thread details")).to_be_visible()
+    assert calls[-1][0].endswith("/voice") and calls[-1][1]["reply_mode"]=="guide"
+    expect(p.locator("#thread small")).not_to_be_visible()
+    snapshot(p, "brief-mobile")
+    p.click("summary")
+    expect(p.locator("#thread small")).to_be_visible()
+    p.click("#privacy")
+    p.click("#revoke")
+    expect(p.locator("#quick")).not_to_be_checked()
+    assert p.evaluate("""async () => {
+      const {pauseDetector}=await import('/static/audio.js');
+      const detect=pauseDetector(), quiet=new Int16Array(512), voice=new Int16Array(512).fill(4000);
+      for(let i=0;i<100;i++) if(detect(quiet)) return false;
+      for(let i=0;i<16;i++) if(detect(voice)) return false;
+      for(let i=0;i<43;i++) if(detect(quiet)) return false;
+      return detect(quiet);
+    }""")
+    p.close()
+    print("PASS opt-in one-turn voice, pause detection, compact reply and source disclosure")
+
+    calls.clear()
     p = new(1280, 900)
     p.route("**/healthz", lambda route: route.fulfill(json={"model": True}))
     p.route("**/api/voice", lambda route: route.fulfill(json={"transcript": "A test transcript"}))

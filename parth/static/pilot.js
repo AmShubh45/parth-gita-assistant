@@ -7,6 +7,9 @@ const status = byId("status");
 const consent = byId("consent");
 const feedback = byId("feedback");
 const history = [];
+const quick = byId("quick");
+quick.checked = false;
+quick.onchange = () => { byId("quickNote").hidden = !quick.checked; };
 let mode = "guide";
 let accepted = false;
 let dictationAllowed = false;
@@ -36,6 +39,7 @@ fetch("/healthz", { cache: "no-store", signal: timeoutSignal(12000) })
   .then(health => {
     if (typeof health.model !== "boolean") throw new Error("Unknown voice status");
     offline = !health.model;
+    byId("quickLabel").hidden = offline;
     byId("dictation").hidden = !offline || !Recognition;
     if (offline && !request && !last) status.textContent = "Preview · Verses and reflection prompts";
   })
@@ -96,6 +100,8 @@ byId("privacy").onclick = () => {
 };
 byId("revoke").onclick = () => {
   clear();
+  quick.checked = false;
+  quick.onchange();
   accepted = false;
   dictationAllowed = false;
   shareCompletion = false;
@@ -119,7 +125,8 @@ function update() {
   byId("mic").classList.toggle("recording", recording);
   byId("mic").setAttribute("aria-label", recording ? "Stop recording" : "Start recording");
   byId("mic").disabled = (busy && !recording) || Boolean(message.value.trim());
-  byId("hint").textContent = recording ? "Tap to stop · 30s max" : message.value.trim() ? "Check your message" : "Tap to speak";
+  quick.disabled = busy;
+  byId("hint").textContent = recording ? (quick.checked ? "Pause to send · Tap to finish" : "Tap to finish") : message.value.trim() ? "Check your message" : "Tap to speak";
   byId("cancel").hidden = !busy;
   byId("send").disabled = busy || Array.from(message.value.trim()).length < 2;
   message.disabled = busy;
@@ -246,19 +253,24 @@ function show(question, answer) {
   append(turn, "p", answer.opening);
   if (answer.note) append(turn, "p", answer.note);
   for (const card of answer.verses) {
-    if (card.meaning) append(turn, "p", answer.meaning_label + " · " + card.meaning);
+    if (card.meaning) append(turn, "p", card.meaning);
+    if (answer.kind === "fallback" && !answer.reflection) {
+      const excerpt = append(turn, "blockquote", card.translation);
+      excerpt.lang = "en";
+    }
     if (card.application) append(turn, "p", card.application);
     const detail = append(turn, "details", "");
-    detail.open = answer.kind === "fallback";
-    append(detail, "summary", "Bhagavad Gita " + card.ref).lang = "en";
+    detail.open = false;
+    append(detail, "summary", "Bhagavad Gita " + card.ref + " · View source").lang = "en";
     append(detail, "p", card.sanskrit).lang = "sa";
     append(detail, "p", card.transliteration);
-    append(detail, "p", card.translation).lang = "en";
+    if (answer.kind !== "fallback" || answer.reflection) append(detail, "p", card.translation).lang = "en";
     append(detail, "small", card.translation_source + " · OCR checked against scanned pages. Errors are possible.").lang = "en";
-    append(detail, "p", card.context);
+    if (card.context) append(detail, "p", card.context);
+    if (answer.closing) append(detail, "p", answer.closing);
     if (card.recite) append(detail, "button", "Recite shloka").onclick = () => speak([card.recite], "hi");
   }
-  if (answer.closing) append(turn, "p", answer.closing);
+  if (!answer.verses.length && answer.closing) append(turn, "p", answer.closing);
   if (urgent) {
     const help = append(turn, "button", "Get help now");
     help.lang = "en";
@@ -302,9 +314,9 @@ async function finishRecording() {
     return;
   }
   capturing = false;
-  deadline(45000, "Transcription timed out. Please try again or type.");
+  deadline(quick.checked ? 95000 : 45000, "Voice timed out. Please try again or type.");
   stopRecording = null;
-  status.textContent = "Transcribing…";
+  status.textContent = quick.checked ? "Preparing your reply…" : "Transcribing…";
   update();
   try {
     if (offline) return; // The browser recognizer calls review on its end event.
@@ -313,8 +325,13 @@ async function finishRecording() {
       status.textContent = "Recording too short. Please try again or type.";
       return;
     }
-    const result = await post("voice", { audio, preview: true, lang: byId("language").value || null }, signal);
+    const direct = quick.checked ? {reply_mode: mode, history} : {};
+    const result = await post("voice", { audio, preview: true, ...direct, lang: byId("language").value || null }, signal);
     if (signal.aborted) return;
+    if (result.answer) {
+      spoken = !document.hidden;
+      return show(result.transcript, result.answer);
+    }
     review(result);
   } catch (error) {
     if (signal.aborted) return;
@@ -356,7 +373,7 @@ async function record() {
   try {
     const stop = offline
       ? dictate(Recognition, signal, byId("language").value, review, finishRecording)
-      : await capture(signal, finishRecording);
+      : await capture(signal, finishRecording, quick.checked);
     if (signal.aborted) return;
     stopRecording = stop;
     status.textContent = "Listening…";

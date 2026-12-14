@@ -501,3 +501,24 @@ def test_pilot_safety_precedes_quota_and_transcript_confirmation(voice_app, monk
         reply = client.post("/api/ask", json={"question": text, "mode": "listen"}).json()
         assert reply["kind"] == "danger" and "112" in reply["opening"]
     assert len(llm.calls) == 1
+
+
+def test_quick_voice_one_understanding(voice_app, monkeypatch):
+    import base64
+    from parth import app as api
+    monkeypatch.setattr(api, "CLASSIC", False)
+    monkeypatch.setattr(api, "limiter", api.RateLimiter(5))
+    client, llm = voice_app({"understand":{**UNDERSTAND,"transcript":"I get angry"},
+                             "compose":{"id":"BG 2.62","opening":"It sounds frustrating.",
+                                        "meaning":"Unmet desires can lead to anger.",
+                                        "application":"What did you hope for?"},
+                             "verify":{"ok":True,"problems":[]}})
+    data = {"audio":base64.b64encode(_wav()).decode(), "preview":True, "reply_mode":"guide", "lang":"en"}
+    result = client.post("/api/voice",json=data).json()
+    assert result["answer"]["kind"]=="answer"
+    assert [step for step,_ in llm.calls]==["understand","compose","verify"]
+    assert api.budget.used==2
+    client, llm = voice_app({"understand":{**UNDERSTAND,"transcript":"I am unsafe at home"}})
+    result = client.post("/api/voice",json=data).json()
+    assert result["urgent"]["kind"]=="danger" and not result["urgent"]["speech"]
+    assert len(llm.calls)==1

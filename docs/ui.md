@@ -32,3 +32,11 @@ Record OS, browser version and pass/fail for Android Chrome and iPhone Safari. U
 3. Speak samples in all three supported languages. Edit the transcript, submit it, play the answer, pause, resume and stop. Confirm the device releases the microphone. Check short clips, the 30-second cutoff and Bluetooth output.
 4. On a slow network interrupt transcription, answer generation and playback separately. Confirm cancellation, error messages and retry. Verify that an urgent synthetic fixture displays support with no recitation or autoplay.
 5. Clear and withdraw consent, reload, then inspect the page and storage. Ensure earlier content does not reappear and a fresh interaction requires consent.
+
+## Short replies and optional pause-to-send
+
+By default a recording still produces an editable transcript. With server voice available, the user may explicitly select **Send after a pause**. A microphone tap then records one turn. After about 300 ms of detected speech and 1.4 seconds of quiet, a tap to finish, or the 30-second limit, the page submits one recording without transcript review. The choice is off on a new page and resets on withdrawal. The browser never silently starts the next recording. A noisy room or a long hesitation can interfere with pause detection. Use review mode when accuracy matters.
+
+The fast path sends `preview: true` plus a `reply_mode` and recent context to /api/voice. Urgent messages stop at triage. Otherwise the server reuses its transcription and intent analysis, accounts for both operations and returns the transcript and checked reply together. There is no additional /api/ask submission. Playback still waits for a complete response. This is turn-based audio, without streaming or continuous two-way speech.
+
+On English guidance, a single constrained model response chooses a listed verse and drafts the explanation. An independent verification request still precedes rendering. Short answers surface one takeaway and one suggested action. Source text, translation and context stay behind View source. When generation fails, a supported verse can display a clearly identified prewritten reflection. Other fallback verses remain visible so the user still has something to read.

@@ -126,3 +126,16 @@ html:has(.playing) { scroll-padding-bottom: calc(72px + env(safe-area-inset-bott
   body.active header { position: static }
   html { scroll-padding-top: 0 }
 }
+#quickLabel, #quickNote { width: fit-content; max-width: 340px; margin: 7px auto 0; padding: 7px 14px; background:#fffaf1ed; border-radius:18px; font-size:14px }
+#quickLabel:not([hidden]) { display:flex; align-items:center; gap:8px; min-height:44px; cursor:pointer }
+#quick { width:17px; height:17px; margin:0; accent-color:#20594d }
+#quickNote { font-size:13px; line-height:1.35 }
+article blockquote { margin:12px 0; font:18px/1.45 Georgia,serif }
+article details { border-bottom:0; padding-bottom:0; margin-top:16px }
+article summary { font-size:14px; padding:6px 0 }
+article details[open] summary { margin-bottom:12px }
+article details p[lang=sa] { font-size:19px; line-height:1.65 }
+article p:first-child { font-size:14px; margin-bottom:12px }
+body.active #mic { width:64px; height:64px }
+body.active #controls .switch { margin-bottom:25px }
+body.active #controls { padding:8px 0 }

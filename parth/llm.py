@@ -78,6 +78,8 @@ class Gemini:
             # Prefer a different verifier. The secondary route remains available during outages.
             pair = ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite")
             models = pair[::-1] if step == "verify" else pair
+            if not audio:
+                timeout_s = min(timeout_s, 10.0)
         last = "no Gemini model available"
         async with (nullcontext(self.client) if self.client else httpx.AsyncClient()) as client:
             for model in models:
@@ -86,7 +88,8 @@ class Gemini:
                 cfg: dict[str, Any] = {"temperature": 0.3 if step == "compose" else 0.1, "maxOutputTokens": max_tokens,
                                        "responseMimeType": "application/json", "responseSchema": schema}
                 if model.startswith("gemini-3"):
-                    cfg["thinkingConfig"] = {"thinkingLevel": "low"}
+                    cfg["thinkingConfig"] = {"thinkingLevel": "minimal" if self.pilot and step in
+                                             ("select", "compose", "listen") else "low"}
                 elif model.startswith("gemini-2.5"):
                     cfg["thinkingConfig"] = {"thinkingBudget": 0}
                 parts: list[dict] = [{"text": prompt}]
@@ -101,7 +104,8 @@ class Gemini:
                     last = f"{model} timed out"
                     continue
                 except httpx.HTTPError as exc:
-                    raise LLMError(f"network error: {type(exc).__name__}") from exc
+                    last = f"network error: {type(exc).__name__}"
+                    continue
                 if r.status_code >= 400:
                     provider(step,r.status_code)
                 if r.status_code == 404 or (r.status_code == 400 and "thinking" in r.text.lower()):
@@ -126,5 +130,9 @@ class Gemini:
                     validate(value, schema)
                     return value
                 except (KeyError, IndexError, ValueError, TypeError, AttributeError, RecursionError) as exc:
-                    raise LLMError(f"unreadable response from {model}") from exc
+                    last = f"unreadable response from {model}"
+                    continue
+                except LLMError as exc:
+                    last = str(exc)
+                    continue
         raise LLMError(last)

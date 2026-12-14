@@ -228,6 +228,7 @@ class Ask(Input):
 
 
 class Voice(Input):
+    reply_mode: Literal["guide", "listen"] | None = None
     preview: bool = False
     audio: str = Field(min_length=100, max_length=1_500_000)  # base64 WAV
     history: list[HistoryItem] = Field(default_factory=list, max_length=6)
@@ -308,7 +309,25 @@ def _pilot_reply(ans: Answer) -> dict:
             "hi": "चिंतन के लिए एक श्लोक",
             "hinglish": "Vichaar ke liye ek shlok",
         }[ans.lang]
-    script = speech.script(out)
+    reflections = {
+        "2.47": "Which part of the work is yours to do today, even if you can’t control the result?",
+        "2.48": "What would it look like to give this your full attention, whether you succeed or fail?",
+        "2.62": "What expectation were you holding on to when the anger started?",
+        "2.63": "Before you respond, what might become clearer if you take a moment to pause?",
+        "6.35": "What small practice could you return to when your attention wanders?",
+        "3.35": "What is one responsibility that feels true to your own path?"
+    }
+    if ans.lang == "en" and ans.kind == "fallback" and ans.verses:
+        reflection = reflections.get(ans.verses[0].ref)
+        if reflection:
+            out["opening"] = reflection
+            out["note"] = "Verse reflection · Personalised guidance unavailable"
+            out["reflection"] = True
+    script = out["opening"] if out.get("reflection") else speech.script(out)
+    if ans.kind == "answer" and ans.verses:
+        # Don't announce chapter numbers or make interpretations sound like direct quotations.
+        card = ans.verses[0]
+        script = " ".join(t for t in (ans.opening, card.meaning, card.application) if t)
     if 0 < len(script) <= 2500:
         out["speech"] = [{"text": script, "sig": speech.sign(_sign_key(), ans.lang, script)}]
     for card in out["verses"]:
@@ -419,7 +438,7 @@ async def ask(body: Ask, request: Request):
 async def voice(body: Voice, request: Request):
     """A spoken question: one model call transcribes and understands it, then the same grounded
     engine as typed questions answers it. The page speaks the answer with /api/speak."""
-    if not CLASSIC and not body.preview:
+    if not body.preview and (not CLASSIC or body.reply_mode):
         return JSONResponse({"error": "preview_required"}, status_code=422)
     if not engine.llm:
         return JSONResponse({"error": "voice_unavailable"}, status_code=503)
@@ -449,6 +468,14 @@ async def voice(body: Voice, request: Request):
         lang = body.lang or detect(transcript)
         check = triage(transcript, lang)
         risk = risk_answer(u, lang) if check.kind == "ok" else Answer(check.kind, lang, check.message)
+        if body.reply_mode and not risk:
+            # Explicit one-turn mode. The audio classifier already assessed this exact message.
+            if not limiter.allow(_client(request)):
+                return JSONResponse({"error": "rate_limited"}, status_code=429)
+            ans = await _bounded_answer(transcript, use_model=budget.take(), understanding=u,
+                                        history=history, lang=lang, mode=body.reply_mode)
+            ans.verses = ans.verses[:1]
+            return {"transcript": transcript, "answer": _pilot_reply(ans)}
         return JSONResponse({"transcript": transcript, "urgent": _pilot_reply(risk) if risk else None},
                             headers={"Cache-Control": "no-store"})
 
