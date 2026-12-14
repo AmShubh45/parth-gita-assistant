@@ -143,11 +143,14 @@ export function mountTalk(withConsent, cancelOther, updateOther) {
           $("said").textContent=($("said").textContent+m.text).slice(-450);
         }
       };
+      // Keep local voice detection at 32 ms. Bundle four frames per network write.
+      const packet = new Int16Array(2048);
+      let offset = 0;
       c.capture.port.onmessage=({data})=>{
         if(active!==c || !c.ready || ws.readyState!==1) return;
         if(ws.bufferedAmount>64000) return fail("Slow connection. Tap to reconnect.");
         const samples=new Int16Array(data.pcm);
-        if(c.muted) samples.fill(0);
+        if(c.muted) {samples.fill(0);packet.fill(0);}
         if(c.sources.size && !c.muted) {
           let energy=0;
           for(const x of samples) energy+=x*x;
@@ -158,7 +161,12 @@ export function mountTalk(withConsent, cancelOther, updateOther) {
 
           }
         } else c.loud=0;
-        ws.send(samples.buffer);
+        packet.set(samples,offset);
+        offset += samples.length;
+        if (offset === packet.length) {
+          ws.send(packet.buffer);
+          offset = 0;
+        }
       };
     } catch(e) {
       fail(e.name==="NotAllowedError"?"Microphone access denied. Check permissions or type in Explore the Gita.":"Voice unavailable. Try Explore the Gita.");

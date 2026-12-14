@@ -120,13 +120,35 @@ def exercise(browser, url, screenshots):
     p.click("#muteTalk")
     assert p.evaluate("!stream.getAudioTracks()[0].enabled")
     p.click("#muteTalk")
-    p.evaluate("socket.onmessage({data:new ArrayBuffer(96000)})")
+    p.evaluate("""() => {
+      socket.onmessage({data:new ArrayBuffer(96000)});
+      const ctx=new AudioContext();
+      window.testTone=ctx.createOscillator();
+      const dest=ctx.createMediaStreamDestination();
+      testTone.connect(dest);
+      window.testMic=dest.stream;
+      window.testCtx=ctx;
+    }""")
     expect(p.locator("#callTitle")).to_have_text("Speaking")
     p.evaluate("""socket.onmessage({data:'{"event":"interrupt"}'})""")
     expect(p.locator("#callTitle")).to_have_text("Listening")
     snapshot(p,"talk-active")
     p.click("#exploreTab")
     assert p.evaluate("window.closedSocket && !stream.active")
+    p.evaluate("navigator.mediaDevices.getUserMedia=async()=>window.testMic")
+    p.click("#talkTab")
+    p.click("#talkStart")
+    expect(p.locator("#callTitle")).to_have_text("Listening")
+    p.evaluate("""() => {
+      socket.onmessage({data:'{"event":"heard","text":"hello"}'});
+      socket.onmessage({data:new ArrayBuffer(192000)});
+      testTone.start();
+    }""")
+    expect(p.locator("#callTitle")).to_have_text("Listening",timeout=1600)
+    p.evaluate("socket.onmessage({data:new ArrayBuffer(96000)})")
+    assert p.inner_text("#callTitle")=="Listening"
+    p.click("#endTalk")
+    assert p.evaluate("!testMic.active")
     p.close()
     calls.clear()
     print("PASS streaming, mute, interruption and cleanup with simulated service")
