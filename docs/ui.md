@@ -2,7 +2,13 @@
 
 Use the root route over HTTPS. Keep `PARTH_ENABLE_CLASSIC=0` for the pilot. The older interface and broadcast features have a different data flow. This checklist covers the pilot only.
 
-## User controls and data flow
+## Talk to Parth
+
+The default mode streams microphone PCM through the pilot server to Gemini Live after explicit consent and a tap. The browser exchanges a single-use, 25-second ticket for a socket session. Use one worker and a same-origin WebSocket proxy. Mute disables the audio track and sends silence. Sustained loud microphone input stops queued playback locally. Provider interruption also clears playback. Backgrounding, switching modes and ending a call stop the tracks. Captions start hidden. Check headphones and speakerphone separately on actual devices.
+
+Calls last up to five minutes with two concurrent slots. PARTH_TALK_SESSIONS defaults to eight starts per UTC day. A restart can reset counts on ephemeral hosting. PARTH_ENABLE_TALK=0 disables new tickets. Audio usage may incur charges. Live speech is generated directly and can precede transcription or risk detection. A related passage is a search result, not verification of a spoken response.
+
+## Explore the Gita
 
 - Before consent, the page loads its own assets and checks the model configuration at `/healthz`. Help is accessible without sending a message. Consent is local to the page and requires self-attestation. This is not age verification.
 - Messages include up to two previous user messages as context. An urgent response clears the context. Urgent turns skip playback. Clear removes the page’s conversation and cancels pending interactions. Privacy → Withdraw and clear also resets the completion preference, disables browser dictation and requires consent again. Neither action can recall already transmitted data or revoke system microphone permissions.

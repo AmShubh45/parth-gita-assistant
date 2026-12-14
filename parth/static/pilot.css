@@ -139,3 +139,31 @@ article p:first-child { font-size:14px; margin-bottom:12px }
 body.active #mic { width:64px; height:64px }
 body.active #controls .switch { margin-bottom:25px }
 body.active #controls { padding:8px 0 }
+.pages {display:flex; padding:4px; background:#fffdf7ed; width:fit-content; margin:0 auto 28px; border:1px solid #183f3830; border-radius:40px}
+.pages button {padding:9px clamp(10px,3vw,21px); min-height:44px}
+#talkPanel>p[lang=hi]{margin:9px auto 24px;color:#4b655b;font-size:19px}
+#talkPanel {padding: 5px 0 0}
+.orb{display:flex;align-items:center;justify-content:center;gap:5px;margin:28px auto;width:clamp(100px,18vh,160px);aspect-ratio:1;border-radius:50%;background:radial-gradient(circle at 35% 20%,#579782,#175549 59%,#153e39);box-shadow:0 0 0 8px #fff9e882,0 0 0 9px #b6905766,0 0 0 19px #fffaed59,0 12px 34px #314e4933}
+.orb i{background:#fff7dd;border-radius:4px;width:4px;height:12%}
+.orb i:nth-child(2n){height:25%;animation-delay:-.3s!important}
+.orb i:nth-child(3n){height:19%;animation-delay:-.5s!important}
+.orb i:nth-child(4){height:42%}
+@keyframes breathe{to{transform:scaleY(.35)}}
+[data-phase=Speaking] .orb i,[data-phase=Listening] .orb i{animation:breathe .32s ease-in-out infinite alternate}
+[data-phase=Listening] .orb i{animation-duration:1.2s}
+[data-phase=Muted] .orb{filter:grayscale(1)}
+#talkPanel>small,#callState,#captions,#captionBox,#passages:not(:empty){background:#fffaf0ed;max-width:350px;margin:12px auto;border-radius:18px;padding:9px 16px}
+#talkPanel>small{display:block;width:fit-content;font-size:12px;padding:5px 11px}
+#captions{display:block;min-height:44px;font-size:14px}
+#talkStart,#callButtons button{min-height:51px;padding:12px 26px;font-size:17px;font-weight:600}
+#endTalk{background:#953926;color:white;margin-left:12px}
+#muteTalk{background:#fffdf6}
+#muteTalk[aria-pressed=true]{color:#953926}
+#captionBox:not([hidden]):empty,#captionBox:not([hidden]):has(#heard:empty):has(#said:empty){display:none}
+#captionBox,#passages {max-height:25vh;overflow:auto;text-align:left;overflow-wrap:anywhere}
+#heard {font-size:14px;color:#52665c}
+#passages summary{margin-bottom:8px}
+#explorePanel .switch{margin-bottom:24px}
+body.active .pages{margin-bottom:14px}
+@media(max-height:720px){.pages{margin-bottom:10px}.orb{width:94px;margin:20px auto}#talkPanel>p[lang=hi]{display:none}#callState{font-size:14px}}
+@media(prefers-reduced-motion:reduce){.orb i{animation:none!important}}

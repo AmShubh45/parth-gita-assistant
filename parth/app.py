@@ -190,6 +190,8 @@ async def invalid_input(request: Request, exc: RequestValidationError):
 _kb = KnowledgeBase.load()
 _gemini = Gemini(pilot=not CLASSIC)
 engine = Engine(_kb, _gemini if _gemini.available else None)
+from . import talk
+talk.install(app, _gemini, engine)
 budget, limiter, cache = DailyBudget(name="ai"), RateLimiter(), AnswerCache()
 voice_budget = DailyBudget(int(os.environ.get("PARTH_DAILY_VOICE_LIMIT", "100")), name="voice")
 voice_limiter = RateLimiter(per_minute=3)
@@ -371,7 +373,7 @@ def healthz() -> dict:
 
 @app.get("/readyz")
 def ready():
-    assets = ("pilot.html", "pilot.css", "pilot.js", "audio.js", "landscape.js", "capture.worklet.js")
+    assets = ("pilot.html", "pilot.css", "pilot.js", "audio.js", "landscape.js", "capture.worklet.js", "talk.js")
     available = len(_kb.answerable) >= 480 and all((STATIC / name).is_file() for name in assets)
     try:
         _ = budget.used
@@ -418,6 +420,14 @@ async def ask(body: Ask, request: Request):
     if not (live_limiter.allow("live") if live else limiter.allow(_client(request))):
         return JSONResponse({"kind": "rate_limited", "lang": lang,
                              "opening": RATE_MSG[lang], "verses": []}, status_code=429)
+    if body.mode == "guide" and talk.REFERENCE.fullmatch(body.question.strip()):
+        v = talk.exact(_kb, body.question)
+        if not v:
+            return _pilot_reply(Answer("no_match", lang, "Verse not found. Check the chapter and verse number."))
+        card = engine._card(v)
+        card.context = engine._auto_context(v, lang)
+        return _pilot_reply(Answer("reference", lang, v.id, verses=[card],
+                            note="" if v.answerable else "Translation under review. Showing the original text only."))
     history = _history(body.history)
     cached = None if history or not live else cache.get(_cache_key(body.question, body.lang))
     if cached:

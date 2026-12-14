@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/static/pilot.css">
   <script type="module" src="/static/pilot.js"></script>
 </head>
-<body>
+<body class="talking-page">
   <canvas id="landscape" aria-hidden="true"></canvas>
   <header>
     <div class="brand"><span aria-hidden="true">❧</span> Parth</div>
@@ -21,15 +21,32 @@
     <button id="help">Get help</button>
   </header>
   <main>
+    <nav class="pages" aria-label="Conversation mode">
+      <button id="talkTab" aria-pressed="true">Talk to Parth</button>
+      <button id="exploreTab" aria-pressed="false">Explore the Gita</button>
+    </nav>
+    <section id="talkPanel">
+      <h1 id="callTitle">Talk to Parth</h1>
+      <p lang="hi">मन में क्या चल रहा है?</p>
+      <div class="orb" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <p id="callState" role="status">Speak freely in Hindi, Hinglish or English. Interrupt whenever you like.</p>
+      <div id="captionBox" hidden><div id="heard"></div><div id="said"></div></div>
+      <div id="passages"></div>
+      <button class="primary" id="talkStart">Start conversation</button>
+      <div id="callButtons" hidden><button id="muteTalk" aria-pressed="false">Mute</button><button id="endTalk">End call</button></div>
+      <button id="captions" aria-pressed="false">Show captions</button>
+      <small>Live voice · Up to 5 minutes per call</small>
+    </section>
+    <div id="explorePanel" hidden>
     <section id="welcome">
-      <h1>What’s on your mind?</h1>
+      <h1>Explore the Gita</h1>
       <p lang="hi">मन में क्या चल रहा है?</p>
     </section>
     <section id="thread" role="log" aria-label="Conversation" aria-relevant="additions"></section>
     <section id="controls">
       <div class="switch" role="group" aria-label="How should Parth respond?">
         <button id="listen" aria-pressed="false">Just listen</button>
-        <button id="guide" aria-pressed="true">Gita guidance</button>
+        <button id="guide" aria-pressed="true">Verse guidance</button>
       </div>
       <button id="mic" aria-label="Start recording" aria-describedby="hint">
         <svg viewBox="0 0 32 32" width="34" height="34" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
@@ -42,7 +59,7 @@
       <button id="cancel" hidden>Cancel</button>
       <p id="status" role="status"></p>
       <form id="compose">
-        <textarea rows="1" id="message" autocomplete="off" spellcheck="false" placeholder="Or type your thoughts…" maxlength="2000" aria-label="Your message"></textarea>
+        <textarea rows="1" id="message" autocomplete="off" spellcheck="false" placeholder="Ask a question or enter BG 2.47" maxlength="2000" aria-label="Your message"></textarea>
         <button id="send" aria-label="Send message" disabled>↑</button>
       </form>
       <div id="actions">
@@ -52,12 +69,14 @@
         <button id="done" hidden>Done</button>
       </div>
     </section>
+    </div>
   </main>
   <footer>Parth is an AI guide inspired by Krishna’s teachings. <button id="privacy">Privacy</button></footer>
   <dialog id="consent" aria-labelledby="consentTitle">
     <h2 id="consentTitle">Before we begin</h2>
     <p>For adults in India. AI guidance and translations checked against scanned pages can contain errors. Use Get help for urgent support.</p>
-    <p>When enabled, Google Gemini processes your message and up to two earlier messages. Recordings upload for transcription when you tap stop or after 30 seconds. Tap Cancel before upload to discard them. Playback can use Google or device speech services. Provider data policies apply.</p>
+    <p>Talk to Parth streams your microphone through this service to Google Gemini until you end the call, switch tabs or reach five minutes. Live replies can contain mistakes. Use Explore to inspect sources.</p>
+    <p>Explore sends your question and up to two previous messages to Gemini. Recordings upload on stop, at 30 seconds or after a pause if enabled. Playback may use Google or device services.</p>
     <p>Clear erases this page’s conversation. It cannot recall data already sent. Avoid identifying details.</p>
     <label id="dictation" hidden><input type="checkbox" id="allowDictation"> Allow browser dictation when Gemini is offline. Audio may go to the browser’s provider immediately, even if I cancel.</label>
     <label><input type="checkbox" id="adult" required> I’m 18+ and agree to this processing.</label>

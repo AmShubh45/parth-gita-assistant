@@ -95,9 +95,46 @@ def exercise(browser, url, screenshots):
         if screenshots:
             page.screenshot(path=str(screenshots / (name + ".png")))
 
+    p = new(390, 844)
+    p.route("**/api/talk/start", lambda r: r.fulfill(json={"ticket":"mock"}))
+    p.add_init_script("""window.WebSocket=class {
+      constructor(){window.socket=this;this.readyState=1;this.bufferedAmount=0;
+        setTimeout(()=>this.onopen(),20)}
+      send(data){
+        if(typeof data==='string')this.onmessage({data:'{"event":"ready","seconds":300}'});
+        else document.body.dataset.sent="yes";
+      }
+      close(){window.closedSocket=true}
+    };
+    const original = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia=async opts=>{
+      window.stream=await original(opts);return stream;
+    };""")
+    p.goto(url)
+    snapshot(p, "talk-mobile")
+    expect(p.locator("#explorePanel")).to_be_hidden()
+    p.click("#talkStart")
+    assert not calls
+    consent(p)
+    expect(p.locator("body")).to_have_attribute("data-sent","yes")
+    p.click("#muteTalk")
+    assert p.evaluate("!stream.getAudioTracks()[0].enabled")
+    p.click("#muteTalk")
+    p.evaluate("socket.onmessage({data:new ArrayBuffer(96000)})")
+    expect(p.locator("#callTitle")).to_have_text("Speaking")
+    p.evaluate("""socket.onmessage({data:'{"event":"interrupt"}'})""")
+    expect(p.locator("#callTitle")).to_have_text("Listening")
+    snapshot(p,"talk-active")
+    p.click("#exploreTab")
+    assert p.evaluate("window.closedSocket && !stream.active")
+    p.close()
+    calls.clear()
+    print("PASS streaming, mute, interruption and cleanup with simulated service")
+
     for width, height in [(320, 568), (390, 844), (1280, 900)]:
         p = new(width, height)
         p.goto(url)
+        p.click("#exploreTab")
         expect(p.locator("#status")).to_contain_text("Preview")
         snapshot(p, f"welcome-{width}")
         assert p.locator("#compose").evaluate("el => el.getBoundingClientRect().bottom <= innerHeight")
@@ -117,6 +154,7 @@ def exercise(browser, url, screenshots):
 
     p = new(390, 844)
     p.goto(url)
+    p.click("#exploreTab")
     expect(p.locator("#status")).to_contain_text("Preview")
     p.click("#mic")
     consent(p)
@@ -167,6 +205,7 @@ def exercise(browser, url, screenshots):
 
     p = new(320, 568)
     p.goto(url)
+    p.click("#exploreTab")
     p.click("#listen")
     p.select_option("#language", "hi")
     p.fill("#message", "मुझे चिंता है")
@@ -197,6 +236,7 @@ def exercise(browser, url, screenshots):
                           "application":"Choose one topic to revise today."}],"speech":[]}
     p.route("**/api/voice", lambda route: route.fulfill(json={"transcript":"I worry about results.","answer":fixture}))
     p.goto(url)
+    p.click("#exploreTab")
     expect(p.locator("#quick")).not_to_be_checked()
     p.check("#quick")
     p.click("#mic")
@@ -229,6 +269,7 @@ def exercise(browser, url, screenshots):
     p.route("**/healthz", lambda route: route.fulfill(json={"model": True}))
     p.route("**/api/voice", lambda route: route.fulfill(json={"transcript": "A test transcript"}))
     p.goto(url)
+    p.click("#exploreTab")
     p.click("#mic")
     consent(p)
     expect(p.locator("#status")).to_have_text("Listening…")

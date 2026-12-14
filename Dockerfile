@@ -10,4 +10,4 @@ COPY kb/ kb/
 USER 10001:10001
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 CMD python -c "import urllib.request,os; urllib.request.urlopen('http://127.0.0.1:'+os.environ['PORT']+'/readyz',timeout=3)"
-CMD ["sh", "-c", "exec python -m uvicorn parth.app:app --host 0.0.0.0 --port \"$PORT\" --workers 1 --no-access-log --timeout-graceful-shutdown 75"]
+CMD ["sh", "-c", "exec python -m uvicorn parth.app:app --host 0.0.0.0 --port \"$PORT\" --workers 1 --ws-max-size 16384 --ws-max-queue 8 --no-access-log --timeout-graceful-shutdown 75"]

@@ -1,6 +1,6 @@
 # Parth · Gita Sarathi
 
-Parth is an India-focused web pilot for adults. **Just listen** offers a reflective conversation. **Gita guidance** pairs an explanation with a verse from the local corpus. Use Hindi, Hinglish or English. The interface is in English. AI and OCR can be wrong. This is not an emergency or clinical service.
+Parth is an India-focused web pilot for adults. **Talk to Parth** opens a continuous Gemini Live conversation after consent. Speak over playback to interrupt. **Explore the Gita** offers text and short recordings, source details and exact lookup such as BG 2.47. See the [verse audit](docs/VERSE-AUDIT.md) for important gaps in thematic matching. Use Hindi, Hinglish or English. The interface is in English. AI and OCR can be wrong. This is not an emergency or clinical service.
 
 [Release evidence](docs/RELEASE.md) · [Deployment](docs/DEPLOY.md) · [Engineering decisions](docs/ARCHITECTURE.md) · [Retrieval benchmark](docs/retrieval.md) · [API operations](docs/service.md) · [Browser checks](docs/ui.md)
 

@@ -1,3 +1,4 @@
+import { mountTalk } from "./talk.js";
 import "./landscape.js";
 import { capture, dictate, play } from "./audio.js";
 
@@ -136,9 +137,9 @@ function update() {
   byId("actions").classList.toggle("playing", Boolean(playback));
   byId("report").hidden = busy || !last;
   byId("done").hidden = busy || !last || completed;
-  byId("clear").hidden = !last && !busy && !message.value;
+  byId("clear").hidden = !byId("talkPanel").hidden || (!last && !busy && !message.value);
   byId("welcome").hidden = Boolean(last);
-  document.body.classList.toggle("active", Boolean(last));
+  document.body.classList.toggle("active", byId("talkPanel").hidden && Boolean(last));
 }
 
 function stopAudio() {
@@ -260,12 +261,12 @@ function show(question, answer) {
     }
     if (card.application) append(turn, "p", card.application);
     const detail = append(turn, "details", "");
-    detail.open = false;
+    detail.open = answer.kind === "reference";
     append(detail, "summary", "Bhagavad Gita " + card.ref + " · View source").lang = "en";
     append(detail, "p", card.sanskrit).lang = "sa";
     append(detail, "p", card.transliteration);
-    if (answer.kind !== "fallback" || answer.reflection) append(detail, "p", card.translation).lang = "en";
-    append(detail, "small", card.translation_source + " · OCR checked against scanned pages. Errors are possible.").lang = "en";
+    if (card.translation && (answer.kind !== "fallback" || answer.reflection)) append(detail, "p", card.translation).lang = "en";
+    if (card.translation) append(detail, "small", card.translation_source + " · OCR checked against scanned pages. Errors are possible.").lang = "en";
     if (card.context) append(detail, "p", card.context);
     if (answer.closing) append(detail, "p", answer.closing);
     if (card.recite) append(detail, "button", "Recite shloka").onclick = () => speak([card.recite], "hi");
@@ -458,3 +459,8 @@ feedback.addEventListener("close", () => {
 byId("report").onclick = () => choices(true);
 byId("done").onclick = () => choices(false);
 update();
+
+mountTalk(withConsent, cancel, () => {
+  if (offline && !last) status.textContent = "Preview · Verses and reflection prompts";
+  update();
+});
